@@ -1,0 +1,25 @@
+{
+  "instances": {
+    "misp_container": {
+      "ip": "placeholder"
+    }
+  },
+  "block_rules": [
+    {
+      "id": "block-passports",
+      "description": "Block attributes containing passport numbers from leaving the instance",
+      "blocked_attribute_types": [
+        "passport-number"
+      ]
+    },
+    {
+      "id": "block-financial-identifiers",
+      "description": "Block bank account / credit card–like IOCs from being synced externally",
+      "blocked_attribute_types": [
+        "iban",
+        "bank-account-nr",
+        "cc-number"
+      ]
+    }
+  ]
+}

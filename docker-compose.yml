@@ -1,0 +1,220 @@
+services:
+  mail:
+    image: ghcr.io/egos-tech/smtp:1.1.3
+    restart: unless-stopped
+    networks:
+      - misp-net
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    environment:
+      - SMARTHOST_ADDRESS=${SMARTHOST_ADDRESS:-}
+      - SMARTHOST_PORT=${SMARTHOST_PORT:-25}
+      - SMARTHOST_USER=${SMARTHOST_USER:-}
+      - SMARTHOST_PASSWORD=${SMARTHOST_PASSWORD:-}
+      - SMARTHOST_ALIASES=${SMARTHOST_ALIASES:-}
+
+  redis:
+    image: valkey/valkey:7.2
+    restart: unless-stopped
+    networks:
+      - misp-net
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    command: |
+      sh -c '
+        if [ "$${ENABLE_REDIS_EMPTY_PASSWORD:-false}" = "true" ]; then
+          exec valkey-server
+        else
+          exec valkey-server --requirepass "$${REDIS_PASSWORD:-redispassword}"
+        fi
+      '
+    environment:
+      - ENABLE_REDIS_EMPTY_PASSWORD=${ENABLE_REDIS_EMPTY_PASSWORD:-false}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-redispassword}
+    volumes:
+      - cache_data:/data
+    healthcheck:
+      test: |
+        sh -c '
+          if [ "$${ENABLE_REDIS_EMPTY_PASSWORD:-false}" = "true" ]; then
+            valkey-cli -p $${REDIS_PORT:-6379} ping | grep -q PONG || exit 1
+          else
+            valkey-cli -a "$${REDIS_PASSWORD:-redispassword}" -p $${REDIS_PORT:-6379} ping | grep -q PONG || exit 1
+          fi
+        '
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  db:
+    image: mariadb:10.11
+    restart: unless-stopped
+    networks:
+      - misp-net
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    environment:
+      - MYSQL_USER=${MYSQL_USER:-misp}
+      - MYSQL_PASSWORD=${MYSQL_PASSWORD:-example}
+      - MYSQL_ROOT_PASSWORD=${MYSQL_ROOT_PASSWORD:-password}
+      - MYSQL_DATABASE=${MYSQL_DATABASE:-misp}
+    command: >
+      --innodb-buffer-pool-size=${INNODB_BUFFER_POOL_SIZE:-1024M}
+      --innodb-log-file-size=${INNODB_LOG_FILE_SIZE:-600M}
+      --innodb-io-capacity=${INNODB_IO_CAPACITY:-1000}
+      --innodb-io-capacity-max=${INNODB_IO_CAPACITY_MAX:-2000}
+      --innodb-read-io-threads=${INNODB_READ_IO_THREADS:-16}
+      --innodb-write-io-threads=${INNODB_WRITE_IO_THREADS:-4}
+      --innodb-stats-persistent=${INNODB_STATS_PERSISTENT:-ON}
+      --innodb-change-buffering=${INNODB_CHANGE_BUFFERING:-none}
+    volumes:
+      - mysql_data:/var/lib/mysql
+    cap_add:
+      - SYS_NICE
+    healthcheck:
+      test: mysqladmin --user=$$MYSQL_USER --password=$$MYSQL_PASSWORD status
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  misp-core:
+    image: ghcr.io/misp/misp-docker/misp-core:latest
+    restart: unless-stopped
+    networks:
+      - misp-net
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+    cap_add:
+      - AUDIT_WRITE
+    depends_on:
+      redis:
+        condition: service_healthy
+      db:
+        condition: service_healthy
+    environment:
+      # Base
+      - BASE_URL=${BASE_URL}
+      - DEBUG=${DEBUG:-false}
+
+      # DB
+      - MYSQL_HOST=${MYSQL_HOST:-db}
+      - MYSQL_PORT=${MYSQL_PORT:-3306}
+      - MYSQL_USER=${MYSQL_USER:-misp}
+      - MYSQL_PASSWORD=${MYSQL_PASSWORD:-example}
+      - MYSQL_DATABASE=${MYSQL_DATABASE:-misp}
+
+      # Redis
+      - REDIS_HOST=${REDIS_HOST:-redis}
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-redispassword}
+      - ENABLE_REDIS_EMPTY_PASSWORD=${ENABLE_REDIS_EMPTY_PASSWORD:-false}
+
+      # Security
+      - SECURITY_SALT=${SECURITY_SALT}
+      - CRYPT_KEY=${CRYPT_KEY}
+      - PHP_SESSION_COOKIE_SECURE=${PHP_SESSION_COOKIE_SECURE}
+      - PHP_SESSION_COOKIE_SAMESITE=${PHP_SESSION_COOKIE_SAMESITE}
+      - PHP_SESSION_DEFAULTS=${PHP_SESSION_DEFAULTS}
+      - PHP_SESSION_HOST=${REDIS_HOST:-redis}
+      - PHP_SESSION_PORT=${REDIS_PORT:-6379}
+      - PHP_SESSION_PASSWORD=${REDIS_PASSWORD:-redispassword}
+      - HSTS_MAX_AGE=${HSTS_MAX_AGE:-31536000}
+      - X_FRAME_OPTIONS=${X_FRAME_OPTIONS:-SAMEORIGIN}
+
+
+      # PHP Performance & Limits
+      - PHP_MEMORY_LIMIT=${PHP_MEMORY_LIMIT:-2048M}
+      - PHP_MAX_EXECUTION_TIME=${PHP_MAX_EXECUTION_TIME:-300}
+      - PHP_UPLOAD_MAX_FILESIZE=${PHP_UPLOAD_MAX_FILESIZE:-50M}
+      - PHP_POST_MAX_SIZE=${PHP_POST_MAX_SIZE:-50M}
+      - PHP_MAX_INPUT_TIME=${PHP_MAX_INPUT_TIME:-300}
+      - PHP_MAX_FILE_UPLOADS=${PHP_MAX_FILE_UPLOADS:-50}
+      - PHP_FCGI_CHILDREN=${PHP_FCGI_CHILDREN:-50}
+      - PHP_FCGI_START_SERVERS=${PHP_FCGI_START_SERVERS:-10}
+      - PHP_FCGI_SPARE_SERVERS=${PHP_FCGI_SPARE_SERVERS:-10}
+      - PHP_FCGI_MAX_REQUESTS=${PHP_FCGI_MAX_REQUESTS:-0}
+
+      # Nginx
+      - NGINX_CLIENT_MAX_BODY_SIZE=${NGINX_CLIENT_MAX_BODY_SIZE:-50M}
+      - FASTCGI_READ_TIMEOUT=${FASTCGI_READ_TIMEOUT:-300s}
+
+      # MISP modules
+      - MISP_MODULES_FQDN=${MISP_MODULES_FQDN:-http://misp-modules}
+
+      # SMTP
+      - SMTP_FQDN=${SMTP_FQDN:-mail}
+      - SMTP_PORT=${SMTP_PORT:-25}
+
+      # Optional
+      - ENABLE_DB_SETTINGS=${ENABLE_DB_SETTINGS:-false}
+      - ENABLE_BACKGROUND_UPDATES=${ENABLE_BACKGROUND_UPDATES:-false}
+      - CRON_USER_ID=${CRON_USER_ID:-1}
+
+    volumes:
+      - misp_config:/var/www/MISP/app/Config
+      - misp_logs:/var/www/MISP/app/tmp/logs
+      - misp_files:/var/www/MISP/app/files
+      - misp_gnupg:/var/www/MISP/.gnupg
+    ports:
+      - "8080:80"
+      - "8443:443"
+      - "50000:50000"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "-k", "https://localhost/users/login"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  misp-guard:
+    profiles:
+      - misp-guard
+    restart: unless-stopped
+    image: ghcr.io/misp/misp-docker/misp-guard:${GUARD_RUNNING_TAG:-latest}
+    environment:
+      - GUARD_PORT=${GUARD_PORT:-8888}
+      - GUARD_ARGS=${GUARD_ARGS}
+    volumes:
+      - ./guard/config.json:/config.json:ro
+    depends_on:
+      - misp-core
+    networks:
+      - misp-net
+
+  misp-modules:
+    image: ghcr.io/misp/misp-docker/misp-modules:latest
+    restart: unless-stopped
+    networks:
+      - misp-net
+    depends_on:
+      - misp-core
+    environment:
+      - REDIS_BACKEND=${REDIS_HOST:-redis}
+      - REDIS_PORT=${REDIS_PORT:-6379}
+
+volumes:
+  cache_data:
+  mysql_data:
+  misp_config:
+  misp_logs:
+  misp_files:
+  misp_gnupg:
+
+networks:
+  misp-net:
+    driver: bridge
